@@ -1,0 +1,71 @@
+package lr_cli
+
+import "core:fmt"
+import "../lr_cliutil"
+import "../lr_db"
+import "../lr_output"
+import "../lr_sqlite3"
+
+handle_migrate_command :: proc(
+	ctx: ^lr_cliutil.Db_Context,
+	args: []string,
+	opts: lr_output.Output_Options,
+) -> int {
+	no_backup := false
+	cur := lr_cliutil.make_arg_cursor(args, 1)
+	for lr_cliutil.cursor_has_more(&cur) {
+		a := lr_cliutil.cursor_next(&cur)
+		if a == "--no-backup" {
+			no_backup = true
+		} else {
+			fmt.eprintf("Error: Unexpected argument '%s' for migrate.\n", a)
+			return 1
+		}
+	}
+
+	if ctx.db_schema_version == lr_db.SCHEMA_VERSION {
+		lr_output.info(
+			opts,
+			fmt.tprintf(
+				"Database schema is already up to date (version %d).",
+				lr_db.SCHEMA_VERSION,
+			),
+		)
+		return 0
+	}
+	if ctx.db_schema_version < 0 || ctx.db_schema_version > lr_db.SCHEMA_VERSION {
+		fmt.eprintf(
+			"Error: Unsupported database schema version %d (application supports up to %d).\n",
+			ctx.db_schema_version,
+			lr_db.SCHEMA_VERSION,
+		)
+		return 1
+	}
+
+	if !lr_cliutil.backup_if_requested(
+		ctx,
+		no_backup,
+		"Migration",
+		opts.format == .Console,
+	) {
+		return 1
+	}
+
+	prev := ctx.db_schema_version
+	if err := lr_db.migrate_database(&ctx.db, prev); !lr_sqlite3.ok(err) {
+		fmt.eprintf("Error: Migration failed: %s\n", lr_sqlite3.error_message(&err))
+		return 1
+	}
+	ctx.db_schema_version = lr_db.SCHEMA_VERSION
+	ctx.is_read_only = false
+
+	lr_output.info(
+		opts,
+		fmt.tprintf(
+			"Migrated database schema from version %d to %d.",
+			prev,
+			lr_db.SCHEMA_VERSION,
+		),
+	)
+	return 0
+}
